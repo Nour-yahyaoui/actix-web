@@ -1,28 +1,46 @@
 use std::{
-    fmt::Write,
+    fmt::{self, Write},
     fs::DirEntry,
     io,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use actix_web::{dev::ServiceResponse, HttpRequest, HttpResponse};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use v_htmlescape::escape_fmt;
 
+use crate::PathFilter;
+
 /// A directory; responds with the generated directory listing.
-#[derive(Debug)]
 pub struct Directory {
     /// Base directory.
     pub base: PathBuf,
 
     /// Path of subdirectory to generate listing for.
     pub path: PathBuf,
+
+    /// Optional path filter; entries that do not pass it are not listed.
+    pub(crate) path_filter: Option<Rc<PathFilter>>,
+}
+
+impl fmt::Debug for Directory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Directory")
+            .field("base", &self.base)
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Directory {
     /// Create a new directory
     pub fn new(base: PathBuf, path: PathBuf) -> Directory {
-        Directory { base, path }
+        Directory {
+            base,
+            path,
+            path_filter: None,
+        }
     }
 
     /// Is this entry visible from this directory?
@@ -95,6 +113,19 @@ pub(crate) fn directory_listing(
     for entry in dir.path.read_dir()? {
         if dir.is_visible(&entry) {
             let entry = entry.unwrap();
+
+            // Skip entries rejected by the path filter so that files and
+            // directories the filter hides are not shown in the listing.
+            if let Some(filter) = &dir.path_filter {
+                let entry_path = entry.path();
+                let relative_path = entry_path
+                    .strip_prefix(&dir.base)
+                    .unwrap_or_else(|_| entry_path.as_path());
+                if !filter(relative_path, req.head()) {
+                    continue;
+                }
+            }
+
             let p = match entry.path().strip_prefix(&dir.path) {
                 Ok(p) if cfg!(windows) => base.join(p).to_string_lossy().replace('\\', "/"),
                 Ok(p) => base.join(p).to_string_lossy().into_owned(),
