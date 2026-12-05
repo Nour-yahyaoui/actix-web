@@ -777,6 +777,36 @@ async fn client_unread_response() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn client_truncated_content_length() {
+    let addr = actix_test::unused_addr();
+    let lst = std::net::TcpListener::bind(addr).unwrap();
+
+    std::thread::spawn(move || {
+        let (mut stream, _) = lst.accept().unwrap();
+        let mut b = [0; 1000];
+        let _ = stream.read(&mut b).unwrap();
+        // Declare a Content-Length of 64 but close the connection after
+        // sending only 8 bytes.
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\n\
+              connection: close\r\n\
+              content-length: 64\r\n\
+              \r\n\
+              truncated",
+        );
+    });
+
+    // client request
+    let req = awc::Client::new().get(format!("http://{}/", addr).as_str());
+    let mut res = req.send().await.unwrap();
+    assert!(res.status().is_success());
+
+    // The connection closed before the declared Content-Length was satisfied,
+    // so reading the body must yield an error rather than a clean EOF.
+    assert!(res.body().await.is_err());
+}
+
+#[tokio::test(flavor = "local")]
 async fn client_basic_auth() {
     let srv = actix_test::start(|| {
         App::new().route(
