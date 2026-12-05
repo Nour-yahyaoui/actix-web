@@ -1840,6 +1840,32 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
+    async fn test_path_filter_applies_to_directory_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("keep.txt"), "keep").unwrap();
+        fs::write(dir.path().join("secret.txt"), "secret").unwrap();
+
+        let service = Files::new("/", dir.path())
+            .path_filter(|path, _| path.components().count() == 0 || path.ends_with("keep.txt"))
+            .show_files_listing()
+            .new_service(())
+            .await
+            .unwrap();
+
+        let req = TestRequest::with_uri("/").to_srv_request();
+        let resp = test::call_service(&service, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let body = test::read_body(resp).await;
+        let body = str::from_utf8(&body).unwrap();
+        assert!(body.contains("keep.txt"), "allowed file should be listed");
+        assert!(
+            !body.contains("secret.txt"),
+            "filtered file should not be listed"
+        );
+    }
+
+    #[tokio::test(flavor = "local")]
     async fn test_default_handler_filter() {
         let st = Files::new("/", ".")
             .default_handler(|req: ServiceRequest| async {
