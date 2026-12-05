@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix HTTP/1.1 payload decoding to return an error (instead of a clean EOF) when the connection closes while bytes are still expected under a `Content-Length` or chunked body. Previously awc could report a truncated response body as successfully complete. [actix/actix-web#4468](https://github.com/actix/actix-web/issues/4468)
+
 ## 3.22.2
 
 - Reject HTTP/1 requests where `Host` header is absent or empty and request target does not include authority.

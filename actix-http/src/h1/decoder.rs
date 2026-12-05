@@ -642,6 +642,31 @@ impl Decoder for PayloadDecoder {
             }
         }
     }
+
+    fn decode_eof(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        match self.decode(src)? {
+            Some(item) => Ok(Some(item)),
+            None => {
+                // `decode()` could not produce an item from the remaining
+                // buffer. If the payload still expects more bytes, the stream
+                // ended prematurely; surface that instead of a clean EOF.
+                let incomplete = match self.kind {
+                    Kind::Length(remaining) => remaining > 0,
+                    Kind::Chunked(ref state, _) => *state != ChunkedState::End,
+                    Kind::Eof => false,
+                };
+
+                if incomplete {
+                    Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "connection closed before payload completed",
+                    ))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -857,6 +882,54 @@ mod tests {
             pl.decode(&mut buf).unwrap().unwrap().chunk().as_ref(),
             b"body"
         );
+    }
+
+    #[test]
+    fn test_length_decode_eof_incomplete() {
+        // Content-Length says 4, but only 2 bytes arrive before EOF.
+        let mut pl = PayloadDecoder::length(4);
+        let mut buf = BytesMut::from("bo");
+
+        // The available bytes are delivered first.
+        assert_eq!(
+            pl.decode(&mut buf).unwrap().unwrap().chunk().as_ref(),
+            b"bo"
+        );
+        assert!(buf.is_empty());
+
+        // EOF with bytes still outstanding must be an error, not a clean None.
+        let err = pl.decode_eof(&mut buf).unwrap_err();
+        assert!(err.kind() == io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn test_length_decode_eof_complete() {
+        // Content-Length satisfied exactly triggers a clean EOF.
+        let mut pl = PayloadDecoder::length(4);
+        let mut buf = BytesMut::from("body");
+
+        assert_eq!(
+            pl.decode(&mut buf).unwrap().unwrap().chunk().as_ref(),
+            b"body"
+        );
+        assert!(pl.decode_eof(&mut buf).unwrap().is_none());
+    }
+
+    #[test]
+    fn test_chunked_decode_eof_incomplete() {
+        // Chunked body declared but never terminated before EOF.
+        let mut pl = PayloadDecoder::chunked();
+        let mut buf = BytesMut::from("4\r\nabc");
+
+        // The partial chunk is delivered as it becomes available.
+        assert_eq!(
+            pl.decode(&mut buf).unwrap().unwrap().chunk().as_ref(),
+            b"abc"
+        );
+
+        // EOF without the terminating `0\r\n\r\n` must be an error.
+        let err = pl.decode_eof(&mut buf).unwrap_err();
+        assert!(err.kind() == io::ErrorKind::UnexpectedEof);
     }
 
     #[test]
